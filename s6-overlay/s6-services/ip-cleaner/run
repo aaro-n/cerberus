@@ -1,0 +1,51 @@
+#!/command/with-contenv sh
+set -eo pipefail
+
+STATE_FILE="/var/lib/haproxy/authorized_ips.state"
+# 关键修正：定义状态文件所在的目录
+STATE_DIR="/var/lib/haproxy"
+MAP_FILE="/etc/haproxy/whitelist.map"
+SOCKET_PATH="/var/run/haproxy/haproxy.sock"
+
+if [ ! -S "$SOCKET_PATH" ]; then
+    echo "ip-cleaner: 未找到 HAProxy socket: $SOCKET_PATH。跳过本次清理。"
+    exit 0
+fi
+if [ ! -f "$STATE_FILE" ]; then
+    exit 0
+fi
+
+CURRENT_TIME=$(date +%s)
+# 关键修正：在状态文件目录创建临时文件
+TEMP_STATE_FILE=$(mktemp "$STATE_DIR/state.XXXXXX")
+REMOVED_COUNT=0
+
+# ... 脚本的其余部分保持不变 ...
+while read -r ip expiry_ts || [ -n "$ip" ]; do
+    if [ -z "$ip" ]; then continue; fi
+    
+    expiry_ts_num=$(echo "$expiry_ts" | sed 's/[^0-9]*//g')
+    if [ -z "$expiry_ts_num" ]; then continue; fi
+
+    if [ "$expiry_ts_num" -ge "$CURRENT_TIME" ]; then
+        echo "$ip $expiry_ts" >> "$TEMP_STATE_FILE"
+    else
+        REMOVED_COUNT=$((REMOVED_COUNT + 1))
+    fi
+done < "$STATE_FILE"
+
+# 现在 mv 操作在同一个文件系统内，会原子性地成功
+mv "$TEMP_STATE_FILE" "$STATE_FILE"
+chown nobody:nogroup "$STATE_FILE"
+
+{
+    echo "clear map $MAP_FILE";
+    awk '{print "add map /etc/haproxy/whitelist.map " $1 " 1"}' "$STATE_FILE";
+} | socat - UNIX-CONNECT:"$SOCKET_PATH" > /dev/null
+
+awk '{print $1 " 1"}' "$STATE_FILE" > "$MAP_FILE"
+
+if [ "$REMOVED_COUNT" -gt 0 ]; then
+    IP_COUNT=$(wc -l < "$STATE_FILE")
+    echo "ip-cleaner: 清理完成。移除了 $REMOVED_COUNT 个过期 IP。当前有 $IP_COUNT 个活动 IP。"
+fi

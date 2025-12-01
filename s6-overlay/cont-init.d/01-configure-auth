@@ -1,0 +1,85 @@
+#!/command/with-contenv sh
+set -eo pipefail
+
+log() {
+  echo "[cont-init] cerberus-gate: $1"
+}
+
+log "正在配置 Cerberus Gate 服务..."
+
+# --- 验证环境变量 ---
+: "${AUTH_MODE?AUTH_MODE 未设置}"
+: "${AUTH_SECRET_KEY?AUTH_SECRET_KEY 未设置}"
+: "${AUTH_NGINX_PORT:=8080}"
+: "${AUTH_GO_APP_PORT:=5000}"
+
+# --- 初始化状态文件 (map 文件已在 Dockerfile 中创建) ---
+STATE_FILE="/var/lib/haproxy/authorized_ips.state"
+touch "$STATE_FILE"
+chown nobody:nogroup "$STATE_FILE"
+
+# --- 配置 Nginx ---
+NGINX_CONF="/etc/nginx/nginx.conf"
+NGINX_TEMPLATE="/etc/nginx/nginx.conf.template"
+HTPASSWD_FILE="/etc/nginx/.htpasswd"
+
+MTLS_DIRECTIVES=""
+BASIC_AUTH_DIRECTIVES=""
+
+cp "$NGINX_TEMPLATE" "$NGINX_CONF"
+
+# 1. 配置 mTLS (使用 case 语句以兼容 sh)
+case "$AUTH_MODE" in
+  *mtls*)
+    log "启用 mTLS..."
+    MTLS_DIRECTIVES=$(cat <<EOF
+        ssl_certificate /etc/cerberus-gate/certs/server.crt;
+        ssl_certificate_key /etc/cerberus-gate/certs/server.key;
+        ssl_client_certificate /etc/cerberus-gate/certs/ca.crt;
+        ssl_verify_client on;
+EOF
+    )
+    sed -i "s/listen __AUTH_NGINX_PORT__/listen __AUTH_NGINX_PORT__ ssl/g" "$NGINX_CONF"
+    ;;
+  *)
+    log "mTLS 已禁用。"
+    ;;
+esac
+
+# 2. 配置 Basic Auth (使用 case 语句以兼容 sh)
+case "$AUTH_MODE" in
+  *basic*)
+    log "启用 HTTP Basic Auth..."
+    : "${AUTH_USER?需要为 basic auth 模式设置 AUTH_USER}"
+    : "${AUTH_PASSWORD?需要为 basic auth 模式设置 AUTH_PASSWORD}"
+    htpasswd -cb "$HTPASSWD_FILE" "$AUTH_USER" "$AUTH_PASSWORD"
+    BASIC_AUTH_DIRECTIVES=$(cat <<EOF
+            auth_basic "Cerberus Gate Authorization Required";
+            auth_basic_user_file ${HTPASSWD_FILE};
+EOF
+    )
+    ;;
+  *)
+    log "HTTP Basic Auth 已禁用。"
+    ;;
+esac
+
+# 3. 渲染 Nginx 最终配置文件
+log "渲染最终的 nginx.conf..."
+sed -i "s|__AUTH_NGINX_PORT__|${AUTH_NGINX_PORT}|g" "$NGINX_CONF"
+sed -i "s|__AUTH_GO_APP_PORT__|${AUTH_GO_APP_PORT}|g" "$NGINX_CONF"
+
+# 使用临时文件和 cat 来进行多行替换，这在 sh 中非常可靠
+# 替换 MTLS
+MTLS_TMP=$(mktemp)
+sed "s|__MTLS_DIRECTIVES__|${MTLS_DIRECTIVES}|" "$NGINX_CONF" > "$MTLS_TMP"
+cat "$MTLS_TMP" > "$NGINX_CONF"
+rm "$MTLS_TMP"
+
+# 替换 Basic Auth
+BASIC_TMP=$(mktemp)
+sed "s|__BASIC_AUTH_DIRECTIVES__|${BASIC_AUTH_DIRECTIVES}|" "$NGINX_CONF" > "$BASIC_TMP"
+cat "$BASIC_TMP" > "$NGINX_CONF"
+rm "$BASIC_TMP"
+
+log "配置完成。正在启动所有服务。"

@@ -1,0 +1,5 @@
+#!/command/with-contenv sh
+# -f: 指定配置文件
+# -W: 主/工作进程模式
+# -db: 禁用后台模式
+exec haproxy -f /etc/haproxy/haproxy.cfg -W -db

@@ -1,0 +1,3 @@
+#!/command/with-contenv sh
+# -g 'daemon off;': 确保 Nginx 在前台运行
+exec nginx -g 'daemon off;'

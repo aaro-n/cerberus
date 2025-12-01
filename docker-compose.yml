@@ -1,0 +1,37 @@
+version: '3.8'
+
+services:
+  cerberus-gate:
+    build: .
+    container_name: cerberus-gate
+    restart: unless-stopped
+    ports:
+      # HAProxy TCP 代理端口
+      - "443:443"
+      # Nginx 认证网关端口
+      - "18980:8080"
+    volumes:
+      # 挂载证书
+      - ./certs:/etc/cerberus-gate/certs:ro
+      # 挂载持久化的授权IP状态
+      - cerberus-state:/var/lib/haproxy
+    cap_add:
+      # S6-overlay 需要这个能力
+      - SYS_ADMIN
+    environment:
+      # --- 核心认证配置 ---
+      # 模式: key, key_basic, key_mtls, key_basic_mtls
+      - AUTH_MODE=key
+      - AUTH_SECRET_KEY=a_very_secret_key_that_is_long_and_secure
+      - AUTH_IP_TTL_SECONDS=86400 # 24 小时
+
+      # --- Basic Auth 配置 (当 AUTH_MODE 包含 'basic') ---
+      - AUTH_USER=cerberus
+      - AUTH_PASSWORD=hellhound
+
+      # --- 内部服务端口 (一般无需修改) ---
+      - AUTH_GO_APP_PORT=5000
+      - AUTH_NGINX_PORT=8080
+
+volumes:
+  cerberus-state:
